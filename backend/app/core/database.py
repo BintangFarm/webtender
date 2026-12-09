@@ -345,6 +345,10 @@ class DatabaseManager:
         if self.engine == "postgresql":
             schema_path = Path(__file__).resolve().parents[1] / "db" / "postgres_schema.sql"
             sql_text = schema_path.read_text(encoding="utf-8")
+
+            # Remove SQL comments before splitting statements.
+            sql_text = re.sub(r"(?m)^\s*--.*$", "", sql_text)
+
             with self.transaction() as db:
                 for stmt in [s.strip() for s in sql_text.split(";") if s.strip()]:
                     db.execute(stmt)
