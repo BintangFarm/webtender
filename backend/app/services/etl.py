@@ -212,54 +212,123 @@ def _safe_extract_archive(file_path: Path, fmt: str, work_dir: Path) -> List[Pat
     raise ValueError(f"Unsupported archive format: {fmt}")
 
 
-def inspect_dataset_preview(file_path: Path, preview_rows: int = 20) -> Dict[str, Any]:
-    """Read header, sample rows, inferred column types, and suggested schema mapping."""
+def inspect_dataset_preview(
+    file_path: Path,
+    preview_rows: int = 20
+) -> Dict[str, Any]:
+    """Read a small CSV sample without extracting every TAR.GZ member."""
+
     fmt = detect_archive_format(file_path.name)
-    with tempfile.TemporaryDirectory(prefix="ot_preview_") as tmpdir:
-        csv_paths = _safe_extract_archive(file_path, fmt, Path(tmpdir))
-        first_csv = csv_paths[0]
-        df = pd.read_csv(first_csv, nrows=preview_rows, dtype=str, keep_default_na=False)
-        columns = list(df.columns)
-        mapping = detect_column_mapping(columns)
-        inferred_types = {}
-        for col in columns:
-            sample_vals = [v for v in df[col].tolist() if clean_text(v)]
-            if not sample_vals:
-                inferred_types[col] = "empty/string"
-            elif all(parse_decimal_safe(v)[1] and parse_decimal_safe(v)[0] is not None for v in sample_vals[:5]):
-                inferred_types[col] = "numeric"
-            elif all(parse_date_safe(v)[2] and parse_date_safe(v)[0] is not None for v in sample_vals[:5]):
-                inferred_types[col] = "date"
-            else:
-                inferred_types[col] = "string"
+    archive_csv_files: List[str] = []
 
-        return {
-            "filename": file_path.name,
-            "file_format": fmt,
-            "archive_csv_files": [p.name for p in csv_paths],
-            "columns": columns,
-            "inferred_types": inferred_types,
-            "suggested_mapping": mapping,
-            "sample_rows": df.to_dict(orient="records"),
-            "engine_note": "Polars" if HAS_POLARS else "Pandas chunked reader (Polars optional)",
-        }
+    if fmt == "tar.gz":
+        df = None
 
+        # Read only the first CSV directly from the TAR.GZ archive.
+        # Do not extract every CSV to temporary storage.
+        with tarfile.open(file_path, mode="r:gz") as tf:
+            for member in tf:
+                if not member.isfile():
+                    continue
 
-def _iter_csv_chunks(csv_path: Path, chunk_size: int) -> Iterable[pd.DataFrame]:
-    """Stream CSV in bounded memory chunks using Polars when available or Pandas."""
-    if HAS_POLARS and pl is not None:
-        reader = pl.read_csv_batched(
-            str(csv_path),
-            batch_size=chunk_size,
-            infer_schema_length=0,  # Keep raw strings for exact validation & Decimal parsing
-            ignore_errors=True,
-        )
-        while True:
-            batches = reader.next_batches(1)
-            if not batches:
+                if not member.name.lower().endswith(".csv"):
+                    continue
+
+                csv_stream = tf.extractfile(member)
+
+                if csv_stream is None:
+                    continue
+
+                with csv_stream:
+                    df = pd.read_csv(
+                        csv_stream,
+                        nrows=preview_rows,
+                        dtype=str,
+                        keep_default_na=False,
+                    )
+
+                archive_csv_files.append(Path(member.name).name)
                 break
-            yield batches[0].to_pandas()
-        return
+
+        if df is None:
+            raise ValueError(
+                "No readable CSV file found inside TAR.GZ archive."
+            )
+
+    else:
+        with tempfile.TemporaryDirectory(
+            prefix="ot_preview_"
+        ) as tmpdir:
+
+            csv_paths = _safe_extract_archive(
+                file_path,
+                fmt,
+                Path(tmpdir)
+            )
+
+            if not csv_paths:
+                raise ValueError("No CSV files found in archive.")
+
+            archive_csv_files = [p.name for p in csv_paths]
+
+            df = pd.read_csv(
+                csv_paths[0],
+                nrows=preview_rows,
+                dtype=str,
+                keep_default_na=False,
+            )
+
+    columns = list(df.columns)
+    mapping = detect_column_mapping(columns)
+
+    inferred_types = {}
+
+    for col in columns:
+        sample_vals = [
+            v for v in df[col].tolist()
+            if clean_text(v)
+        ]
+
+        if not sample_vals:
+            inferred_types[col] = "empty/string"
+
+        elif all(
+            parse_decimal_safe(v)[1]
+            and parse_decimal_safe(v)[0] is not None
+            for v in sample_vals[:5]
+        ):
+            inferred_types[col] = "numeric"
+
+        elif all(
+            parse_date_safe(v)[2]
+            and parse_date_safe(v)[0] is not None
+            for v in sample_vals[:5]
+        ):
+            inferred_types[col] = "date"
+
+        else:
+            inferred_types[col] = "string"
+
+    return {
+        "filename": file_path.name,
+        "file_format": fmt,
+        "archive_csv_files": archive_csv_files,
+        "columns": columns,
+        "inferred_types": inferred_types,
+        "suggested_mapping": mapping,
+        "sample_rows": df.to_dict(orient="records"),
+        "engine_note": (
+            "Polars" if HAS_POLARS
+            else "Pandas chunked reader (Polars optional)"
+        ),
+    }
+
+
+def _iter_csv_chunks(
+    csv_path: Path,
+    chunk_size: int
+) -> Iterable[pd.DataFrame]:
+    """Stream CSV in bounded-memory chunks using Pandas."""
 
     for chunk in pd.read_csv(
         csv_path,
@@ -269,7 +338,6 @@ def _iter_csv_chunks(csv_path: Path, chunk_size: int) -> Iterable[pd.DataFrame]:
         on_bad_lines="skip",
     ):
         yield chunk
-
 
 def _update_job(
     db_mgr: DatabaseManager,
