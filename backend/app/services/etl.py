@@ -436,7 +436,8 @@ def run_etl_pipeline(
     parquet_target = settings.processed_dir / f"{job_uuid}.parquet"
     fallback_processed = settings.processed_dir / f"{job_uuid}.csv.gz"
     parquet_writer = None
-    gz_out = None
+    parquet_schema = None
+    gz_out = None   
     gz_csv_writer = None
 
     try:
@@ -660,19 +661,118 @@ def run_etl_pipeline(
                         )
 
                     # Write Parquet (when pyarrow available) or gzipped normalized CSV
+                                        # Write Parquet (when pyarrow available) or gzipped normalized CSV
                     clean_df = pd.DataFrame(cleaned_records)
-                    if HAS_PYARROW and pa is not None and pq is not None:
-                        table = pa.Table.from_pandas(clean_df, preserve_index=False)
-                        if parquet_writer is None:
-                            parquet_writer = pq.ParquetWriter(str(parquet_target), table.schema)
-                        parquet_writer.write_table(table)
-                    else:
-                        if gz_out is None:
-                            gz_out = gzip.open(fallback_processed, "wt", encoding="utf-8", newline="")
-                            gz_csv_writer = csv.DictWriter(gz_out, fieldnames=list(clean_df.columns))
-                            gz_csv_writer.writeheader()
-                        gz_csv_writer.writerows(cleaned_records)
 
+                    if HAS_PYARROW and pa is not None and pq is not None:
+
+                        # Normalize string columns across all chunks
+                        string_columns = [
+                            "ocid",
+                            "tender_id",
+                            "title",
+                            "buyer_key",
+                            "status",
+                            "procurement_method",
+                            "publication_date",
+                            "currency",
+                            "quality_flags",
+                            "award_uid",
+                            "award_id",
+                            "award_date",
+                            "supplier_key",
+                        ]
+
+                        for col in string_columns:
+                            if col in clean_df.columns:
+                                clean_df[col] = clean_df[col].astype("string")
+
+                        # Normalize nullable integer columns
+                        integer_columns = [
+                            "category_id",
+                            "fiscal_year",
+                            "is_valid",
+                            "award_fiscal_year",
+                        ]
+
+                        for col in integer_columns:
+                            if col in clean_df.columns:
+                                clean_df[col] = (
+                                    pd.to_numeric(
+                                        clean_df[col],
+                                        errors="coerce"
+                                    ).astype("Int64")
+                                )
+
+                        # Normalize floating-point columns
+                        float_columns = [
+                            "estimated_value",
+                            "budget_amount",
+                            "award_value",
+                        ]
+
+                        for col in float_columns:
+                            if col in clean_df.columns:
+                                clean_df[col] = (
+                                    pd.to_numeric(
+                                        clean_df[col],
+                                        errors="coerce"
+                                    ).astype("float64")
+                                )
+
+                        # Normalize boolean column
+                        if "has_award" in clean_df.columns:
+                            clean_df["has_award"] = (
+                                clean_df["has_award"]
+                                .fillna(False)
+                                .astype(bool)
+                            )
+
+                        # Create the Parquet schema from the first chunk
+                        if parquet_schema is None:
+
+                            table = pa.Table.from_pandas(
+                                clean_df,
+                                preserve_index=False
+                            )
+
+                            parquet_schema = table.schema
+
+                            parquet_writer = pq.ParquetWriter(
+                                str(parquet_target),
+                                parquet_schema
+                            )
+
+                        else:
+
+                            # Force every subsequent chunk to use
+                            # exactly the same Parquet schema
+                            table = pa.Table.from_pandas(
+                                clean_df,
+                                schema=parquet_schema,
+                                preserve_index=False
+                            )
+
+                        parquet_writer.write_table(table)
+
+                    else:
+
+                        if gz_out is None:
+                            gz_out = gzip.open(
+                                fallback_processed,
+                                "wt",
+                                encoding="utf-8",
+                                newline=""
+                            )
+
+                            gz_csv_writer = csv.DictWriter(
+                                gz_out,
+                                fieldnames=list(clean_df.columns)
+                            )
+
+                            gz_csv_writer.writeheader()
+
+                        gz_csv_writer.writerows(cleaned_records)
                     # Transactional staging + upsert into target tables
                     _update_job(mgr, job_uuid, stage="bulk_loading", progress_pct=65)
                     with mgr.transaction() as db:
