@@ -416,12 +416,14 @@ export function DataManagementPage({
         ) : (
           <div className="ot-table-wrap">
             <table className="ot-table">
+
               <thead>
                 <tr>
                   <th>Filename</th>
                   <th>Format</th>
                   <th>Status</th>
                   <th>Stage</th>
+                  <th>Progress</th>
                   <th className="ot-num">Rows</th>
                   <th className="ot-num">Tenders</th>
                   <th className="ot-num">Awards</th>
@@ -434,7 +436,7 @@ export function DataManagementPage({
                 {visibleImports.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={9}
+                      colSpan={10}
                       style={{
                         textAlign: 'center',
                         padding: 24,
@@ -445,58 +447,114 @@ export function DataManagementPage({
                     </td>
                   </tr>
                 ) : (
-                  visibleImports.map((job) => (
-                    <tr key={job.job_uuid}>
-                      <td style={{ fontWeight: 600 }}>
-                        {job.filename}
-                      </td>
+                  visibleImports.map((job) => {
+                    const latestProgress =
+                      activeJob?.job_uuid === job.job_uuid
+                        ? activeJob.progress_pct
+                        : job.progress_pct;
 
-                      <td>{job.file_format}</td>
+                    const progressValue = Number(latestProgress ?? 0);
 
-                      <td>
-                        <StatusBadge status={job.status} />
-                      </td>
+                    const progress = Number.isFinite(progressValue)
+                      ? Math.min(100, Math.max(0, progressValue))
+                      : 0;
 
-                      <td className="ot-mono">{job.stage}</td>
+                    return (
+                      <tr key={job.job_uuid}>
+                        <td style={{ fontWeight: 600 }}>
+                          {job.filename}
+                        </td>
 
-                      <td className="ot-num">
-                        {formatNumber(job.total_rows)}
-                      </td>
+                        <td>{job.file_format}</td>
 
-                      <td className="ot-num">
-                        {formatNumber(job.inserted_tenders)}
-                      </td>
+                        <td>
+                          <StatusBadge status={job.status} />
+                        </td>
 
-                      <td className="ot-num">
-                        {formatNumber(job.inserted_awards)}
-                      </td>
+                        <td className="ot-mono">
+                          {job.stage}
+                        </td>
 
-                      <td className="ot-mono">
-                        {job.parquet_path || '—'}
-                      </td>
+                        {/* PROGRESS PERCENTAGE */}
+                        <td>
+                          <div style={{ minWidth: 115, maxWidth: 155 }}>
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                fontSize: 12,
+                                fontWeight: 700,
+                                marginBottom: 6,
+                              }}
+                            >
+                              <span>{progress}%</span>
+                            </div>
 
-                      <td>
-                        <button
-                          type="button"
-                          className="ot-btn"
-                          onClick={() => handleDeleteHistory(job)}
-                          title="Hide history only; does not stop ETL or delete data"
-                          style={{
-                            color: '#dc2626',
-                            borderColor: '#fecaca',
-                            background: '#fff',
-                            padding: '6px 12px',
-                            fontSize: 12,
-                          }}
-                        >
-                          <span aria-hidden="true">🗑 </span>
-                          Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                            <div
+                              className="ot-progress-track"
+                              style={{
+                                height: 8,
+                                overflow: 'hidden',
+                                borderRadius: 20,
+                              }}
+                              role="progressbar"
+                              aria-valuenow={progress}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-label={`Import progress ${progress}%`}
+                            >
+                              <div
+                                className="ot-progress-fill"
+                                style={{
+                                  width: `${progress}%`,
+                                  height: '100%',
+                                  transition: 'width 0.3s ease',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="ot-num">
+                          {formatNumber(job.total_rows)}
+                        </td>
+
+                        <td className="ot-num">
+                          {formatNumber(job.inserted_tenders)}
+                        </td>
+
+                        <td className="ot-num">
+                          {formatNumber(job.inserted_awards)}
+                        </td>
+
+                        <td className="ot-mono">
+                          {job.parquet_path || '—'}
+                        </td>
+
+                        <td>
+                          <button
+                            type="button"
+                            className="ot-btn"
+                            onClick={() => handleDeleteHistory(job)}
+                            title="Hide history only; does not stop ETL or delete data"
+                            style={{
+                              color: '#dc2626',
+                              borderColor: '#fecaca',
+                              background: '#fff',
+                              padding: '6px 12px',
+                              fontSize: 12,
+                            }}
+                          >
+                            <span aria-hidden="true">🗑 </span>
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
+
             </table>
           </div>
         )}
